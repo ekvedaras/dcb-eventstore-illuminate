@@ -23,7 +23,7 @@
         "roave/security-advisories": "dev-latest",
         "phpstan/phpstan": "^2",
         "squizlabs/php_codesniffer": "^4.0.1",
-        "phpunit/phpunit": "^12.4.4",
+        "phpunit/phpunit": "^12.4.4|^13.3.4",
         "brianium/paratest": "^7.14.2",
         "orchestra/testbench": "^v10.8.0|^v11.0.0",
         "larastan/larastan": "^3"
