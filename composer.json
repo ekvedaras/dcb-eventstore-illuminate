@@ -14,7 +14,7 @@
         "ramsey/uuid": "^4.7",
         "psr/clock": "^1",
         "webmozart/assert": "^1.11|^2.1",
-        "wwwision/dcb-eventstore": "^5.0.1",
+        "wwwision/dcb-eventstore": "^6.0",
         "illuminate/database": "^12|^13",
         "illuminate/support": "^12|^13",
         "nesbot/carbon": "^3"
@@ -27,9 +27,6 @@
         "brianium/paratest": "^7.14.2",
         "orchestra/testbench": "^v10.8.0|^v11.0.0",
         "larastan/larastan": "^3"
-    },
-    "conflict": {
-        "wwwision/dcb-eventstore": "5.0.3"
     },
     "autoload": {
         "psr-4": {
@@ -50,7 +47,7 @@
         "test:cs": "phpcs --colors src",
         "test:cs:fix": "phpcbf --colors src",
         "test:integration": [
-            "phpunit tests --exclude-group=parallel --exclude-group=validate --exclude-group=feature_liveStream --exclude-group=feature_appendConditionWithoutMatchingEvent"
+            "phpunit tests --exclude-group=parallel --exclude-group=validate --exclude-group=feature_liveStream"
         ],
         "test:consistency": [
             "EKvedaras\\DCBEventStoreIlluminate\\Tests\\Integration\\ConcurrencyTest::prepare",

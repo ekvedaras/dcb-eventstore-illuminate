@@ -7,6 +7,7 @@ namespace EKvedaras\DCBEventStoreIlluminate;
 use Closure;
 use DateTimeImmutable;
 use Illuminate\Database\Connection;
+use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\PostgresConnection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
@@ -55,7 +56,7 @@ final readonly class IlluminateEventStore implements EventStore
         $queryBuilder = $this->config->connection
             ->table($this->config->eventTableName, 'events')
             ->select('events.*')
-            ->orderBy('events.sequence_number', $backwards ? 'DESC' : 'ASC');
+            ->orderBy('events.sequence_number', $backwards ? 'desc' : 'asc');
         if ($options !== null && $options->from !== null) {
             $operator = $backwards ? '<=' : '>=';
             $queryBuilder->where('events.sequence_number', $operator, $options->from->value);
@@ -74,7 +75,14 @@ final readonly class IlluminateEventStore implements EventStore
         });
     }
 
-    public function append(Events|Event $events, ?AppendCondition $condition = null): void
+    public function head(): ?SequencePosition
+    {
+        $head = $this->config->connection->table($this->config->eventTableName)->max('sequence_number');
+
+        return $head === null ? null : self::sequencePosition($head);
+    }
+
+    public function append(Events|Event $events, ?AppendCondition $condition = null): SequencePosition
     {
         Assert::eq($this->config->connection->transactionLevel(), 0, 'Failed to commit events because a database transaction is active already');
 
@@ -82,6 +90,7 @@ final readonly class IlluminateEventStore implements EventStore
         if ($events instanceof Event) {
             $events = Events::fromArray([$events]);
         }
+        Assert::minCount($events, 1, 'At least one event is required to append');
 
         $selects = null;
         foreach ($events as $event) {
@@ -128,30 +137,61 @@ final readonly class IlluminateEventStore implements EventStore
 
                 $this->applyQueryConstraints($sequenceQuery, $condition->failIfEventsMatch);
 
-                if ($condition->after === null) {
-                    $query->whereNotExists($sequenceQuery);
-                } else {
-                    $query->where(DB::raw($condition->after->value), $sequenceQuery);
+                if ($condition->after !== null) {
+                    $sequenceQuery->where('events.sequence_number', '>', $condition->after->value);
                 }
 
-                return $query;
+                return $query->whereNotExists($sequenceQuery);
             });
 
-        $insertQuery = $this->config->connection->table($this->config->eventTableName);
+        $position = $this->commit(fn () => $this->insert($columns, $newEvents));
 
-        $affectedRows = $this->commit(
-            fn () => $insertQuery->insertUsing($columns, $newEvents)
-        );
-
-        if ($affectedRows === 0 && $condition !== null) {
+        if ($position === null) {
+            Assert::notNull($condition, 'Failed to append events: no rows were inserted');
             throw $condition->after === null ? ConditionalAppendFailed::becauseMatchingEventsExist() : ConditionalAppendFailed::becauseMatchingEventsExistAfterSequencePosition($condition->after);
         }
+
+        return $position;
     }
 
     // -------------------------------------
 
-    /** @param Closure(): int $statement */
-    private function commit(Closure $statement): int
+    /**
+     * @param list<string> $columns
+     * @return SequencePosition|null Position of the last inserted event, or null if the append condition was not met
+     */
+    private function insert(array $columns, Builder $newEvents): ?SequencePosition
+    {
+        $connection = $this->config->connection;
+        $insertQuery = $connection->table($this->config->eventTableName);
+
+        if ($connection instanceof PostgresConnection) {
+            $insert = $insertQuery->getGrammar()->compileInsertUsing($insertQuery, $columns, $newEvents->toSql());
+            $position = $connection->scalar(
+                "with inserted as ({$insert} returning sequence_number) select max(sequence_number) from inserted",
+                $newEvents->getBindings(),
+                useReadPdo: false,
+            );
+            $connection->recordsHaveBeenModified($position !== null);
+
+            return $position === null ? null : self::sequencePosition($position);
+        }
+
+        if ($connection instanceof MySqlConnection) {
+            // LAST_INSERT_ID() is the position of the first event, and concurrent appends can interleave with the rest.
+            // Reading before the insert fixes the snapshot, so the head after it can only be our own last event.
+            $this->head();
+
+            return $insertQuery->insertUsing($columns, $newEvents) === 0 ? null : $this->head();
+        }
+
+        return $insertQuery->insertUsing($columns, $newEvents) === 0
+            ? null
+            : self::sequencePosition($connection->getPdo()->lastInsertId());
+    }
+
+    /** @param Closure(): (SequencePosition|null) $statement */
+    private function commit(Closure $statement): ?SequencePosition
     {
         $retryWaitInterval = null;
         $exhaustedRetryAttempts = 0;
@@ -160,10 +200,14 @@ final readonly class IlluminateEventStore implements EventStore
             try {
                 if ($this->config->connection instanceof PostgresConnection) {
                     $this->config->connection->statement('BEGIN ISOLATION LEVEL SERIALIZABLE');
-                    $affectedRows = $statement();
+                    $position = $statement();
                     $this->config->connection->statement('COMMIT');
 
-                    return $affectedRows;
+                    return $position;
+                }
+
+                if ($this->config->connection instanceof MySqlConnection) {
+                    $this->config->connection->statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
                 }
 
                 return $this->config->connection->transaction($statement);
@@ -239,6 +283,13 @@ final readonly class IlluminateEventStore implements EventStore
         if ($queryItem->onlyLastEvent) {
             $queryBuilder->select(DB::raw('MAX(sequence_number) AS sequence_number'));
         }
+    }
+
+    private static function sequencePosition(mixed $value): SequencePosition
+    {
+        Assert::integerish($value);
+
+        return SequencePosition::fromInteger((int)$value);
     }
 
     /**
